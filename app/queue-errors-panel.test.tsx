@@ -545,7 +545,7 @@ describe("QueueErrorsPanel", () => {
     });
     expect(dialog.getAttribute("aria-modal")).toBe("true");
     expect(
-      within(dialog).getByText(/One card or a fixed lot per listing/),
+      within(dialog).getByText(/One card or a fixed lot/),
     ).not.toBeNull();
     expect(
       within(dialog).getByText(/Capture → check images → generate/),

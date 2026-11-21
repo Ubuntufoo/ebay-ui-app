@@ -1,3 +1,7 @@
+# OS metadata and obsolete npm lockfile (pnpm is authoritative)
+.DS_Store
+package-lock.json
+
 # Sensitive Data
 .env
 .env.local
