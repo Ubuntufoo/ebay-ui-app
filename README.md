@@ -81,7 +81,11 @@ See [`docs/sidecar-rest-contract.md`](docs/sidecar-rest-contract.md) for the ass
 
 ## Commands
 
-- `npm install`
-- `npm run dev`
-- `npm run lint`
-- `npm run build`
+Use pnpm 10.14.0 (matching the backend). The `pnpm-lock.yaml` file is authoritative.
+
+- `pnpm install --frozen-lockfile`
+- `pnpm dev`
+- `pnpm typecheck`
+- `pnpm test`
+- `pnpm lint`
+- `pnpm build`

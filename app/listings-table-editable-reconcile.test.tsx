@@ -129,9 +129,13 @@ describe("ListingsTableEditable reconciliation", () => {
       />,
     );
 
-    expect(
-      screen.getByRole("button", {name: "Approve For Export"}),
-    ).toHaveProperty("disabled", false);
+    const exportButtons = screen.getAllByRole("button", {
+      name: "Approve For Export",
+    });
+    expect(exportButtons).toHaveLength(2);
+    exportButtons.forEach((button) => {
+      expect(button).toHaveProperty("disabled", false);
+    });
     expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe(
       "Gemini draft title",
     );
