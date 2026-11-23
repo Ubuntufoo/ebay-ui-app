@@ -87,6 +87,39 @@ describe("variation listing intake-session route", () => {
     expect(await response.json()).toEqual({error: "pending pair"});
   });
 
+  it("forwards structured PATCH errors without losing details", async () => {
+    const payload = {
+      error: "invalid_request",
+      message: "capture workspace is unavailable",
+      details: [{path: "captureWorkspace", message: "must be variation"}],
+    };
+    configureEnvelopeMock.mockRejectedValue(new SidecarApiError("invalid intake", 400, payload));
+    const response = await PATCH(
+      new Request("http://localhost/api/variation-listings/intake-session", {
+        method: "PATCH",
+        body: JSON.stringify({captureWorkspace: "variation", mode: "idle"}),
+      }),
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual(payload);
+  });
+
+  it.each(["{", "", "null", "[]", "1", '"text"'])
+    ("rejects invalid PATCH body %j without dispatch", async (body) => {
+      const response = await PATCH(
+        new Request("http://localhost/api/variation-listings/intake-session", {
+          method: "PATCH",
+          body,
+        }),
+      );
+
+      expect(response.status).toBe(400);
+      expect((await response.json()).error).toBe("invalid_request");
+      expect(configureEnvelopeMock).not.toHaveBeenCalled();
+      expect(workspaceMock).not.toHaveBeenCalled();
+    });
+
   it("returns the durable session after discarding a pending pair", async () => {
     const session = {mode: "idle", pendingPair: null};
     discardMock.mockResolvedValue(session);

@@ -35,7 +35,22 @@ export async function GET() {
 
 export async function PATCH(request: Request) {
   try {
-    const input = (await request.json()) as ConfigureVariationListingIntakeInput | UpdateVariationListingCaptureWorkspaceInput;
+    let rawInput: unknown;
+    try {
+      rawInput = await request.json();
+    } catch {
+      return NextResponse.json(
+        {error: "invalid_request", message: "Intake session request body must be valid JSON."},
+        {status: 400},
+      );
+    }
+    if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) {
+      return NextResponse.json(
+        {error: "invalid_request", message: "Intake session request body must be a JSON object."},
+        {status: 400},
+      );
+    }
+    const input = rawInput as ConfigureVariationListingIntakeInput | UpdateVariationListingCaptureWorkspaceInput;
     if (!("mode" in input)) {
       return NextResponse.json(
         await updateVariationListingCaptureWorkspace(input.captureWorkspace),
@@ -43,18 +58,16 @@ export async function PATCH(request: Request) {
     }
     return NextResponse.json(await configureVariationListingIntakeEnvelope(input));
   } catch (error) {
-    if (!(error instanceof SidecarApiError)) {
-      console.error("Failed to configure variation listing intake.", error);
+    if (error instanceof SidecarApiError) {
+      return NextResponse.json(error.response ?? {error: error.message}, {status: error.status});
     }
 
+    console.error("Failed to configure variation listing intake.", error);
     return NextResponse.json(
       {
-        error:
-          error instanceof SidecarApiError
-            ? error.message
-            : "An unexpected error occurred while configuring the intake session.",
+        error: "An unexpected error occurred while configuring the intake session.",
       },
-      {status: error instanceof SidecarApiError ? error.status : 500},
+      {status: 500},
     );
   }
 }

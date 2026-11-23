@@ -15,23 +15,36 @@ type RouteContext = {
 export async function PATCH(request: Request, context: RouteContext) {
   try {
     const {groupId, variationId} = await context.params;
-    const input = (await request.json()) as UpdateVariationListingRepresentativeCopyInput;
+    let rawInput: unknown;
+    try {
+      rawInput = await request.json();
+    } catch {
+      return NextResponse.json(
+        {error: "invalid_request", message: "Representative copy request body must be valid JSON."},
+        {status: 400},
+      );
+    }
+    if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) {
+      return NextResponse.json(
+        {error: "invalid_request", message: "Representative copy request body must be a JSON object."},
+        {status: 400},
+      );
+    }
+    const input = rawInput as UpdateVariationListingRepresentativeCopyInput;
     return NextResponse.json(
       await updateVariationListingRepresentativeCopy(groupId, variationId, input),
     );
   } catch (error) {
-    if (!(error instanceof SidecarApiError)) {
-      console.error("Failed to update variation representative copy.", error);
+    if (error instanceof SidecarApiError) {
+      return NextResponse.json(error.response ?? {error: error.message}, {status: error.status});
     }
 
+    console.error("Failed to update variation representative copy.", error);
     return NextResponse.json(
       {
-        error:
-          error instanceof SidecarApiError
-            ? error.message
-            : "An unexpected error occurred while updating the representative copy.",
+        error: "An unexpected error occurred while updating the representative copy.",
       },
-      {status: error instanceof SidecarApiError ? error.status : 500},
+      {status: 500},
     );
   }
 }

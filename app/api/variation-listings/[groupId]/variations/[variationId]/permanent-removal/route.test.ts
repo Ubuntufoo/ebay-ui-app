@@ -2,7 +2,11 @@ import {beforeEach, describe, expect, it, vi} from "vitest";
 
 const mocks = vi.hoisted(() => {
   class MockSidecarApiError extends Error {
-    constructor(message: string, readonly status: number) { super(message); }
+    constructor(
+      message: string,
+      readonly status: number,
+      readonly response?: Record<string, unknown>,
+    ) { super(message); }
   }
   return {stage: vi.fn(), MockSidecarApiError};
 });
@@ -52,4 +56,30 @@ describe("sold-out variation removal proxy", () => {
     expect(response.status).toBe(409);
     expect((await response.json()).error).toContain("eBay quantities");
   });
+
+  it("preserves structured Sidecar conflict details", async () => {
+    const payload = {
+      error: "stale_revision",
+      message: "revision no longer current",
+      details: [{path: "expectedDesiredRevision", message: "expected 4"}],
+    };
+    mocks.stage.mockRejectedValueOnce(new mocks.MockSidecarApiError("stale", 409, payload));
+
+    const response = await PATCH(request(true), ctx);
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual(payload);
+  });
+
+  it.each(["{", "", "null", "[]", "1", '"text"'])
+    ("rejects invalid body %j without calling Sidecar", async (body) => {
+      const response = await PATCH(
+        new Request("http://local", {method: "PATCH", body}),
+        ctx,
+      );
+
+      expect(response.status).toBe(400);
+      expect((await response.json()).error).toBe("invalid_request");
+      expect(mocks.stage).not.toHaveBeenCalled();
+    });
 });
