@@ -20,6 +20,7 @@ import type {
   UpdateListingWorkflowStateInput,
   UpdateVariationListingRepresentativeCopyInput,
   StageVariationListingPermanentRemovalInput,
+  VariationListingCopyDiscardResponse,
   UpdateVariationListingPriceInput,
   UpdateVariationListingQuantityAdjustmentInput,
   UpdateVariationListingReviewDraftInput,
@@ -271,6 +272,18 @@ export async function updateVariationListingQuantityAdjustment(
   return await sidecarFetch<VariationListingGroup>(
     `/api/variation-listings/${encodeURIComponent(groupId)}/variations/${encodeURIComponent(variationId)}/quantity-adjustment`,
     buildJsonRequestInit("PATCH", input),
+  );
+}
+
+export async function discardVariationListingCopy(
+  groupId: string,
+  variationId: string,
+  copyId: string,
+  expectedDesiredRevision: number,
+): Promise<VariationListingCopyDiscardResponse> {
+  return await sidecarFetch<VariationListingCopyDiscardResponse>(
+    `/api/variation-listings/${encodeURIComponent(groupId)}/variations/${encodeURIComponent(variationId)}/copies/${encodeURIComponent(copyId)}/discard`,
+    buildJsonRequestInit("POST", {expectedDesiredRevision}),
   );
 }
 

@@ -657,6 +657,28 @@ export interface VariationListingRecoverySummary {
   retryStatus: "not_applicable" | "safe_to_retry" | "reconciliation_required" | "retry_exhausted";
 }
 
+export interface VariationListingCopyDiscard {
+  reservationId: string;
+  groupId: string;
+  variationId: string;
+  copyId: string;
+  expectedDesiredRevision: number;
+  reservedDesiredRevision: number;
+  state: "reserved" | "cleanup_started" | "cleanup_unknown" | "complete";
+  parentAction: "retain" | "delete";
+  quantityDelta: -1 | 0;
+  replacementRepresentativeCopyId: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  updatedAt: string;
+}
+
+export interface VariationListingCopyDiscardResponse {
+  copyDiscard: VariationListingCopyDiscard;
+  aggregate: VariationListingGroup | null;
+}
+
 export interface VariationListingGroup {
   groupId: string;
   groupKey: string;
@@ -686,6 +708,8 @@ export interface VariationListingGroup {
     bucketToken: string;
     nextInventorySerial: number;
   };
+  draftDiscardCandidateCopyIds?: string[];
+  activeCopyDiscard?: VariationListingCopyDiscard | null;
   variationCount: number;
   variations: VariationListingVariation[];
   validation: VariationListingValidation;
