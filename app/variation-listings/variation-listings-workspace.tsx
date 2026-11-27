@@ -2,7 +2,12 @@
 
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 
-import {VariationInventoryPanel, type RemovalRefreshExpectation} from "@/app/variation-listings/variation-inventory-panel";
+import {
+  VariationInventoryPanel,
+  type DiscardRefreshExpectation,
+  type DiscardRefreshResult,
+  type RemovalRefreshExpectation,
+} from "@/app/variation-listings/variation-inventory-panel";
 import {VariationGroupReviewPanel} from "@/app/variation-listings/variation-group-review-panel";
 import {VariationPublicationPanel} from "@/app/variation-listings/variation-publication-panel";
 import {isVariationListingIntakeSession} from "@/lib/sidecar-api/types";
@@ -57,7 +62,7 @@ const CAPTURE_ELIGIBLE_LIFECYCLES = new Set([
 ]);
 
 function captureEligible(group: VariationListingGroup | null | undefined): boolean {
-  return Boolean(group && CAPTURE_ELIGIBLE_LIFECYCLES.has(group.lifecycleState) && !group.variations.some((variation) => variation.pendingRemovalAt != null));
+  return Boolean(group && CAPTURE_ELIGIBLE_LIFECYCLES.has(group.lifecycleState) && !group.activeCopyDiscard && !group.variations.some((variation) => variation.pendingRemovalAt != null));
 }
 
 const CONDITION_OPTIONS: ReadonlyArray<{
@@ -166,18 +171,77 @@ function preferCurrentGroup(
   return Number.isFinite(currentUpdated) && Number.isFinite(incomingUpdated) && currentUpdated > incomingUpdated;
 }
 
+function hasKeys(value: object, keys: readonly string[]): boolean {
+  return keys.every((key) => key in value);
+}
+
+function isVariationListingCopyPayload(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const copy = value as Record<string, unknown>;
+  return hasKeys(copy, ["copyId", "availabilityState", "conditionToken", "conditionNotes", "frontR2Key", "backR2Key", "frontImageUrl", "backImageUrl", "captureSourceKey", "capturePairId", "capturedAt", "createdAt", "updatedAt", "isRepresentative"]) &&
+    typeof copy.copyId === "string" && copy.copyId.length > 0 &&
+    (copy.availabilityState === "available" || copy.availabilityState === "unavailable") &&
+    typeof copy.conditionToken === "string" && (copy.conditionNotes === null || typeof copy.conditionNotes === "string") &&
+    typeof copy.frontR2Key === "string" && typeof copy.backR2Key === "string" &&
+    (copy.frontImageUrl === null || typeof copy.frontImageUrl === "string") && (copy.backImageUrl === null || typeof copy.backImageUrl === "string") &&
+    typeof copy.captureSourceKey === "string" && typeof copy.capturePairId === "string" &&
+    typeof copy.capturedAt === "string" && Number.isFinite(Date.parse(copy.capturedAt)) &&
+    typeof copy.createdAt === "string" && Number.isFinite(Date.parse(copy.createdAt)) &&
+    typeof copy.updatedAt === "string" && Number.isFinite(Date.parse(copy.updatedAt)) &&
+    typeof copy.isRepresentative === "boolean";
+}
+
+function isVariationListingVariationPayload(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const variation = value as Record<string, unknown>;
+  return hasKeys(variation, ["variationId", "position", "inventorySerial", "sku", "selectorValue", "priceAmount", "priceCurrency", "quantityAdjustmentCounter", "representativeCopyId", "copyCount", "variationMetadata", "copies", "createdAt", "updatedAt"]) &&
+    typeof variation.variationId === "string" && variation.variationId.length > 0 &&
+    Number.isInteger(variation.position) && Number.isInteger(variation.inventorySerial) &&
+    typeof variation.sku === "string" && variation.sku.length > 0 && typeof variation.selectorValue === "string" &&
+    typeof variation.priceAmount === "number" && Number.isFinite(variation.priceAmount) && variation.priceCurrency === "USD" &&
+    Number.isInteger(variation.quantityAdjustmentCounter) &&
+    (variation.representativeCopyId === null || typeof variation.representativeCopyId === "string") &&
+    typeof variation.copyCount === "number" && Number.isInteger(variation.copyCount) && variation.copyCount >= 0 &&
+    variation.variationMetadata !== null && typeof variation.variationMetadata === "object" && !Array.isArray(variation.variationMetadata) &&
+    Array.isArray(variation.copies) && variation.copies.every(isVariationListingCopyPayload) &&
+    typeof variation.createdAt === "string" && Number.isFinite(Date.parse(variation.createdAt)) &&
+    typeof variation.updatedAt === "string" && Number.isFinite(Date.parse(variation.updatedAt));
+}
+
 function isVariationListingGroup(value: unknown): value is VariationListingGroup {
   if (!value || typeof value !== "object") return false;
   const group = value as Partial<VariationListingGroup>;
   const latest = group.journal && typeof group.journal === "object" ? group.journal.latestRevision : null;
   const confirmed = group.lastConfirmedRevision;
+  const discardCandidates = group.draftDiscardCandidateCopyIds;
+  const activeDiscard = group.activeCopyDiscard;
+  const activeDiscardValid = activeDiscard === undefined || activeDiscard === null || (
+    typeof activeDiscard === "object" &&
+    typeof activeDiscard.reservationId === "string" && activeDiscard.reservationId.length > 0 &&
+    activeDiscard.groupId === group.groupId && typeof activeDiscard.groupId === "string" && activeDiscard.groupId.length > 0 &&
+    typeof activeDiscard.variationId === "string" && activeDiscard.variationId.length > 0 &&
+    typeof activeDiscard.copyId === "string" && activeDiscard.copyId.length > 0 &&
+    Number.isSafeInteger(activeDiscard.expectedDesiredRevision) && activeDiscard.expectedDesiredRevision >= 0 &&
+    Number.isSafeInteger(activeDiscard.reservedDesiredRevision) && activeDiscard.reservedDesiredRevision >= 0 &&
+    ["reserved", "cleanup_started", "cleanup_unknown"].includes(activeDiscard.state) &&
+    ["retain", "delete"].includes(activeDiscard.parentAction) &&
+    (activeDiscard.quantityDelta === 0 || activeDiscard.quantityDelta === -1) &&
+    (activeDiscard.replacementRepresentativeCopyId === null || typeof activeDiscard.replacementRepresentativeCopyId === "string") &&
+    typeof activeDiscard.createdAt === "string" && Number.isFinite(Date.parse(activeDiscard.createdAt)) &&
+    (activeDiscard.startedAt === null || (typeof activeDiscard.startedAt === "string" && Number.isFinite(Date.parse(activeDiscard.startedAt)))) &&
+    (activeDiscard.completedAt === null || (typeof activeDiscard.completedAt === "string" && Number.isFinite(Date.parse(activeDiscard.completedAt)))) &&
+    typeof activeDiscard.updatedAt === "string" && Number.isFinite(Date.parse(activeDiscard.updatedAt))
+  );
   return typeof group.groupId === "string" && group.groupId.length > 0 &&
     Number.isInteger(group.desiredRevision) && (group.desiredRevision ?? -1) >= 0 &&
     (confirmed === null || (typeof confirmed === "number" && Number.isInteger(confirmed) && confirmed >= 0)) &&
     typeof group.lifecycleState === "string" && typeof group.updatedAt === "string" && Number.isFinite(Date.parse(group.updatedAt)) &&
-    Array.isArray(group.variations) && group.variations.every((variation) => variation && typeof variation === "object" && typeof variation.variationId === "string" && typeof variation.sku === "string") &&
+    hasKeys(group, ["groupKey", "listingId", "listingUrl", "title", "description", "derivedCommonEbayAspects", "categoryId", "marketplaceId", "listingFormat", "merchantLocationKey", "fulfillmentPolicyId", "paymentPolicyId", "returnPolicyId", "conditionId", "conditionToken", "conditionDescription", "conditionDescriptors", "selectorName", "skuNamespace", "variationCount", "variations", "validation", "journal", "createdAt", "updatedAt"]) &&
+    Array.isArray(group.variations) && group.variations.every(isVariationListingVariationPayload) &&
     !!group.validation && Array.isArray(group.validation.blockers) && typeof group.validation.initialPublicationReady === "boolean" && typeof group.validation.hasPendingChanges === "boolean" &&
-    !!group.journal && (latest === null || (typeof latest === "object" && typeof latest.revisionId === "string" && Number.isInteger(latest.capturedDesiredRevision) && Array.isArray(latest.operations)));
+    !!group.journal && (latest === null || (typeof latest === "object" && typeof latest.revisionId === "string" && Number.isInteger(latest.capturedDesiredRevision) && Array.isArray(latest.operations))) &&
+    (discardCandidates === undefined || (Array.isArray(discardCandidates) && discardCandidates.every((copyId) => typeof copyId === "string" && copyId.length > 0))) &&
+    activeDiscardValid;
 }
 
 function mergeGroupsByDesiredRevision(
@@ -187,7 +251,36 @@ function mergeGroupsByDesiredRevision(
   const currentById = new Map(currentGroups.map((group) => [group.groupId, group]));
   return incomingGroups.map((incoming) => {
     const current = currentById.get(incoming.groupId);
-    return current && preferCurrentGroup(current, incoming) ? current : incoming;
+    if (!current || !preferCurrentGroup(current, incoming)) return incoming;
+    // Reservation/finalization may leave desiredRevision unchanged. Preserve
+    // a durable active witness (or adopt a newly observed one) across that
+    // same-revision polling race; never unlock on an older/null marker.
+    if (current.desiredRevision === incoming.desiredRevision) {
+      if (incoming.activeCopyDiscard && !current.activeCopyDiscard) return incoming;
+      if (current.activeCopyDiscard && !incoming.activeCopyDiscard) return current;
+    }
+    return current;
+  });
+}
+
+function applyDiscardGroupUpdate(
+  currentGroups: VariationListingGroup[],
+  incoming: VariationListingGroup,
+  expected: DiscardRefreshExpectation,
+): VariationListingGroup[] {
+  return currentGroups.map((current) => {
+    if (current.groupId !== incoming.groupId) return current;
+    const currentWitness = current.activeCopyDiscard;
+    const incomingWitness = incoming.activeCopyDiscard;
+    const incomingMatches = incomingWitness?.groupId === expected.groupId && incomingWitness.variationId === expected.variationId && incomingWitness.copyId === expected.copyId;
+    const targetStillPresent = incoming.variations.some((variation) => variation.variationId === expected.variationId && variation.copies.some((copy) => copy.copyId === expected.copyId));
+    if (current.desiredRevision === incoming.desiredRevision && (incomingMatches || !targetStillPresent)) {
+      const currentUnrelatedWitness = currentWitness && !(currentWitness.groupId === expected.groupId && currentWitness.variationId === expected.variationId && currentWitness.copyId === expected.copyId)
+        ? currentWitness
+        : null;
+      return currentUnrelatedWitness ? {...incoming, activeCopyDiscard: currentUnrelatedWitness} : incoming;
+    }
+    return mergeGroupsByDesiredRevision([current], [incoming])[0] ?? current;
   });
 }
 
@@ -465,6 +558,48 @@ export function VariationListingsWorkspace({
     }
   }, [commitGroups, refreshPath]);
 
+  const refreshAfterDiscard = useCallback(async (expected: DiscardRefreshExpectation): Promise<DiscardRefreshResult> => {
+    try {
+      const response = await fetch(refreshPath, {cache: "no-store"});
+      if (!response.ok) return null;
+      const payload = (await response.json()) as VariationListingGroupsResponse;
+      if (!payload || !Array.isArray(payload.groups) || !payload.groups.every(isVariationListingGroup)) return null;
+      const matches = payload.groups.filter((item) => item.groupId === expected.groupId);
+      if (matches.length !== 1) return null;
+      const authoritative = matches[0]!;
+      const witness = authoritative.activeCopyDiscard;
+      const witnessMatches = witness !== undefined && witness !== null &&
+        witness.groupId === expected.groupId && witness.variationId === expected.variationId && witness.copyId === expected.copyId;
+      const targetVariation = authoritative.variations.find((variation) => variation.variationId === expected.variationId);
+      const targetCopyPresent = Boolean(targetVariation?.copies.some((copy) => copy.copyId === expected.copyId));
+
+      // Merge only after validation. This preserves local sibling state while
+      // still carrying a same-revision durable witness into the lock state.
+      commitGroups((current) => current.map((item) => {
+        const authoritative = payload.groups.find((candidate) => candidate.groupId === item.groupId);
+        if (!authoritative) return item;
+        if (item.groupId === expected.groupId) {
+          return applyDiscardGroupUpdate([item], authoritative, expected)[0]!;
+        }
+        // A discard refresh may carry a stale same-revision witness for a
+        // sibling. Keep newer local sibling state; only the expected bucket
+        // gets discard-specific authoritative application.
+        if (item.desiredRevision === authoritative.desiredRevision && preferCurrentGroup(item, authoritative)) return item;
+        return mergeGroupsByDesiredRevision([item], [authoritative])[0]!;
+      }));
+      if (witnessMatches) return "active";
+      if (!targetCopyPresent) return "complete";
+      if (authoritative.desiredRevision !== expected.expectedDesiredRevision) return "stale";
+      return "unchanged";
+    } catch {
+      return null;
+    }
+  }, [commitGroups, refreshPath]);
+
+  const replaceDiscardGroup = useCallback((updated: VariationListingGroup, expected: DiscardRefreshExpectation) => {
+    commitGroups((current) => applyDiscardGroupUpdate(current, updated, expected));
+  }, [commitGroups]);
+
   const refreshVerifiedRemovalGroup = useCallback(async (expected: RemovalRefreshExpectation): Promise<boolean> => {
     try {
       const response = await fetch(refreshPath, {cache: "no-store"});
@@ -628,7 +763,7 @@ export function VariationListingsWorkspace({
   const selectedGroupCaptureEligible = captureEligible(selectedGroup);
   const armedGroupCaptureEligible = captureEligible(armedGroup);
   const armedGroupHasPendingRemoval = Boolean(armedGroup?.variations.some((variation) => variation.pendingRemovalAt != null));
-  const writesBlocked = captureWorkspace !== "variation" || pendingPair !== null || intakeStatus === "configuring" || intakeError !== null || publicationActionInFlight;
+  const writesBlocked = captureWorkspace !== "variation" || pendingPair !== null || intakeStatus === "configuring" || intakeError !== null || publicationActionInFlight || Boolean(selectedGroup?.activeCopyDiscard);
   const copyConditionOptions = useMemo(
     () => compatibleCopyConditionOptions(selectedGroup?.conditionToken),
     [selectedGroup?.conditionToken],
@@ -1233,7 +1368,7 @@ export function VariationListingsWorkspace({
         key={selectedGroup?.groupId ?? "empty"}
         group={selectedGroup}
         capturePending={pendingPair !== null}
-        mutationInFlight={publicationActionInFlight}
+        mutationInFlight={publicationActionInFlight || Boolean(selectedGroup?.activeCopyDiscard)}
         onActionSettled={retryIntakeSession}
         onActionStateChange={setPublicationActionInFlight}
         onGroupUpdated={replaceGroup}
@@ -1245,6 +1380,8 @@ export function VariationListingsWorkspace({
         writesBlocked={writesBlocked}
         onMutationStateChange={setPublicationActionInFlight}
         onRefreshGroup={refreshVerifiedRemovalGroup}
+        onRefreshAfterDiscard={refreshAfterDiscard}
+        onDiscardGroupUpdated={replaceDiscardGroup}
         onArmDuplicate={armDuplicateCapture}
         onGroupUpdated={replaceGroup}
         duplicateCaptureAvailable={copyConditionValid && selectedGroupCaptureEligible}

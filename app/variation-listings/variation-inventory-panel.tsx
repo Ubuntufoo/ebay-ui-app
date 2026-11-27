@@ -5,6 +5,7 @@ import {useCallback, useEffect, useRef, useState} from "react";
 import type {
   VariationListingConditionToken,
   VariationListingCopy,
+  VariationListingCopyDiscardResponse,
   VariationListingGroup,
   VariationListingIntakeSession,
   VariationListingManualPriceAmount,
@@ -148,6 +149,8 @@ type VariationInventoryPanelProps = {
   writesBlocked: boolean;
   onMutationStateChange: (inFlight: boolean) => void;
   onRefreshGroup: (expected: RemovalRefreshExpectation) => Promise<boolean>;
+  onRefreshAfterDiscard?: (expected: DiscardRefreshExpectation) => Promise<DiscardRefreshResult>;
+  onDiscardGroupUpdated?: (updated: VariationListingGroup, expected: DiscardRefreshExpectation) => void;
   onArmDuplicate: (variation: VariationListingVariation) => void;
   onGroupUpdated: (group: VariationListingGroup) => void;
   duplicateCaptureAvailable: boolean;
@@ -158,12 +161,75 @@ type VariationInventoryPanelProps = {
   pendingConditionToken: VariationListingConditionToken | null;
 };
 
+export type DiscardRefreshExpectation = {
+  groupId: string;
+  variationId: string;
+  copyId: string;
+  expectedDesiredRevision: number;
+};
+
+export type DiscardRefreshResult = "active" | "complete" | "stale" | "unchanged" | null;
+
 function formatCondition(value: string): string {
   return value
     .toLowerCase()
     .split("_")
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join(" ");
+}
+
+function isCompleteDiscardWitness(value: unknown, target: {groupId: string; variationId: string; copyId: string; revision: number}): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const witness = value as Partial<VariationListingCopyDiscardResponse["copyDiscard"]>;
+  return witness.state === "complete" && witness.groupId === target.groupId && witness.variationId === target.variationId &&
+    witness.copyId === target.copyId && witness.expectedDesiredRevision === target.revision &&
+    typeof witness.reservationId === "string" && witness.reservationId.length > 0 &&
+    typeof witness.reservedDesiredRevision === "number" && Number.isSafeInteger(witness.reservedDesiredRevision) && witness.reservedDesiredRevision >= 0 &&
+    (witness.parentAction === "retain" || witness.parentAction === "delete") &&
+    (witness.quantityDelta === 0 || witness.quantityDelta === -1) &&
+    (witness.replacementRepresentativeCopyId === null || typeof witness.replacementRepresentativeCopyId === "string") &&
+    typeof witness.createdAt === "string" && Number.isFinite(Date.parse(witness.createdAt)) &&
+    typeof witness.startedAt === "string" && Number.isFinite(Date.parse(witness.startedAt)) &&
+    typeof witness.completedAt === "string" && Number.isFinite(Date.parse(witness.completedAt)) &&
+    typeof witness.updatedAt === "string" && Number.isFinite(Date.parse(witness.updatedAt));
+}
+
+function isDiscardAggregate(value: unknown, expectedGroupId: string): value is VariationListingGroup {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const aggregate = value as Partial<VariationListingGroup>;
+  if (![
+    "groupKey", "listingId", "listingUrl", "title", "description", "derivedCommonEbayAspects", "categoryId", "marketplaceId",
+    "listingFormat", "merchantLocationKey", "fulfillmentPolicyId", "paymentPolicyId", "returnPolicyId", "conditionId",
+    "conditionToken", "conditionDescription", "conditionDescriptors", "selectorName", "skuNamespace", "variationCount",
+    "variations", "validation", "journal", "createdAt", "updatedAt",
+  ].every((key) => key in aggregate) || aggregate.groupId !== expectedGroupId || typeof aggregate.desiredRevision !== "number" || !Number.isSafeInteger(aggregate.desiredRevision) || aggregate.desiredRevision < 0 ||
+      typeof aggregate.lifecycleState !== "string" || typeof aggregate.updatedAt !== "string" || !Number.isFinite(Date.parse(aggregate.updatedAt)) ||
+      !Array.isArray(aggregate.variations) || !aggregate.validation || typeof aggregate.validation !== "object" ||
+      !Array.isArray(aggregate.validation.blockers) || typeof aggregate.validation.hasPendingChanges !== "boolean" ||
+      typeof aggregate.validation.initialPublicationReady !== "boolean" || !aggregate.journal || typeof aggregate.journal !== "object") return false;
+  return aggregate.variations.every((variation) => {
+    if (!variation || typeof variation !== "object" || ![
+      "position", "inventorySerial", "priceAmount", "priceCurrency", "quantityAdjustmentCounter", "representativeCopyId",
+      "copyCount", "variationMetadata", "copies", "createdAt", "updatedAt",
+    ].every((key) => key in variation) || typeof variation.variationId !== "string" || variation.variationId.length === 0 ||
+        typeof variation.sku !== "string" || variation.sku.length === 0 || !Array.isArray(variation.copies)) return false;
+    if (typeof variation.position !== "number" || !Number.isInteger(variation.position) || typeof variation.inventorySerial !== "number" || !Number.isInteger(variation.inventorySerial) ||
+        typeof variation.selectorValue !== "string" || typeof variation.priceAmount !== "number" || !Number.isFinite(variation.priceAmount) || variation.priceCurrency !== "USD" ||
+        typeof variation.quantityAdjustmentCounter !== "number" || !Number.isInteger(variation.quantityAdjustmentCounter) ||
+        (variation.representativeCopyId !== null && typeof variation.representativeCopyId !== "string") || typeof variation.copyCount !== "number" || !Number.isInteger(variation.copyCount) || variation.copyCount < 0 ||
+        !variation.variationMetadata || typeof variation.variationMetadata !== "object" || Array.isArray(variation.variationMetadata) ||
+        typeof variation.createdAt !== "string" || !Number.isFinite(Date.parse(variation.createdAt)) || typeof variation.updatedAt !== "string" || !Number.isFinite(Date.parse(variation.updatedAt))) return false;
+    return variation.copies.every((copy) => copy && typeof copy === "object" && [
+      "availabilityState", "conditionToken", "conditionNotes", "frontR2Key", "backR2Key", "frontImageUrl", "backImageUrl",
+      "captureSourceKey", "capturePairId", "capturedAt", "createdAt", "updatedAt", "isRepresentative",
+    ].every((key) => key in copy) && typeof copy.copyId === "string" && copy.copyId.length > 0 &&
+      (copy.availabilityState === "available" || copy.availabilityState === "unavailable") && typeof copy.conditionToken === "string" &&
+      (copy.conditionNotes === null || typeof copy.conditionNotes === "string") && typeof copy.frontR2Key === "string" && typeof copy.backR2Key === "string" &&
+      (copy.frontImageUrl === null || typeof copy.frontImageUrl === "string") && (copy.backImageUrl === null || typeof copy.backImageUrl === "string") &&
+      typeof copy.captureSourceKey === "string" && typeof copy.capturePairId === "string" && typeof copy.capturedAt === "string" && Number.isFinite(Date.parse(copy.capturedAt)) &&
+      typeof copy.createdAt === "string" && Number.isFinite(Date.parse(copy.createdAt)) && typeof copy.updatedAt === "string" && Number.isFinite(Date.parse(copy.updatedAt)) &&
+      typeof copy.isRepresentative === "boolean");
+  });
 }
 
 function CopyImage({copyId, label, url}: {copyId: string; label: string; url: string | null}) {
@@ -190,11 +256,15 @@ function CopyCard({
   updating,
   writesBlocked,
   onSetRepresentative,
+  onDiscard,
+  discardDisabled,
 }: {
   copy: VariationListingCopy;
   updating: boolean;
   writesBlocked: boolean;
   onSetRepresentative: (copyId: string) => void;
+  onDiscard?: () => void;
+  discardDisabled?: boolean;
 }) {
   return (
     <article className={`rounded-2xl border p-3 ${copy.isRepresentative ? "border-amber-400 bg-amber-50/50" : "border-stone-200 bg-white"}`}>
@@ -230,6 +300,12 @@ function CopyCard({
           {updating ? "Updating…" : "Use as representative"}
         </button>
       ) : null}
+      {onDiscard ? (
+        <button type="button" onClick={onDiscard} disabled={discardDisabled}
+          className="ml-2 mt-3 rounded-full border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-800 enabled:hover:bg-rose-100 disabled:opacity-50">
+          Discard
+        </button>
+      ) : null}
     </article>
   );
 }
@@ -240,6 +316,8 @@ export function VariationInventoryPanel({
   writesBlocked,
   onMutationStateChange,
   onRefreshGroup,
+  onRefreshAfterDiscard,
+  onDiscardGroupUpdated,
   onArmDuplicate,
   onGroupUpdated,
   duplicateCaptureAvailable,
@@ -261,6 +339,12 @@ export function VariationInventoryPanel({
   const [quantityStatusLoading, setQuantityStatusLoading] = useState(false);
   const [quantityStatusError, setQuantityStatusError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [discardTarget, setDiscardTarget] = useState<{groupId: string; variationId: string; copyId: string; sku: string; revision: number} | null>(null);
+  const [discardWriting, setDiscardWriting] = useState(false);
+  const [discardUncertain, setDiscardUncertain] = useState(false);
+  const discardInFlightRef = useRef(false);
+  const discardUncertainRef = useRef(false);
+  const discardContextRef = useRef<string | null>(null);
   const quantityAutoRefreshKeyRef = useRef<string | null>(null);
   const quantityContextKeyRef = useRef<string | null>(null);
   const quantityRequestIdRef = useRef(0);
@@ -269,9 +353,33 @@ export function VariationInventoryPanel({
   // to a different group or server revision.
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
+    discardUncertainRef.current = discardUncertain;
+  }, [discardUncertain]);
+
+  useEffect(() => {
+    const contextKey = `${group?.groupId ?? "null"}:${group?.desiredRevision ?? "null"}`;
+    if (discardContextRef.current !== null && discardContextRef.current !== contextKey && discardUncertainRef.current) {
+      onMutationStateChange(false);
+    }
+    discardContextRef.current = contextKey;
     setSelectorDrafts({});
     setRemovalConfirm(null);
-  }, [group?.groupId, group?.desiredRevision]);
+    setDiscardTarget(null);
+    setDiscardUncertain(false);
+  }, [group?.groupId, group?.desiredRevision, onMutationStateChange]);
+
+  useEffect(() => {
+    if (!discardUncertain || !discardTarget || !group || discardTarget.groupId !== group.groupId || group.activeCopyDiscard) return;
+    const copyStillPresent = group.variations.some((variation) =>
+      variation.variationId === discardTarget.variationId && variation.copies.some((copy) => copy.copyId === discardTarget.copyId),
+    );
+    if (!copyStillPresent || group.desiredRevision !== discardTarget.revision) {
+      setDiscardTarget(null);
+      setDiscardUncertain(false);
+      onMutationStateChange(false);
+      if (copyStillPresent) setActionError("Discard was denied because this bucket changed. Refresh and select the exact copy again.");
+    }
+  }, [discardTarget, discardUncertain, group, onMutationStateChange]);
 
   // Preserve unsaved price choices across polling; clear them on bucket switches.
   useEffect(() => {
@@ -688,6 +796,89 @@ export function VariationInventoryPanel({
     [group],
   );
 
+  const activeDiscard = group?.activeCopyDiscard;
+  const discardNeedsDisarm = Boolean(group && intakeSession &&
+    (intakeSession.targetGroupId === group.groupId || intakeSession.pendingPair?.targetGroupId === group.groupId));
+  const discardBlocked = writesBlocked || discardNeedsDisarm ||
+    Boolean(representativeWrite || selectorWrite || priceWrite || quantityWrite || removalWrite || discardWriting);
+  const runDiscard = async (target: NonNullable<typeof discardTarget>, retry: boolean) => {
+    if (!group || target.groupId !== group.groupId || discardInFlightRef.current) return;
+    if (!retry && (discardBlocked || target.revision !== group.desiredRevision ||
+        !group.draftDiscardCandidateCopyIds?.includes(target.copyId) ||
+        group.variations.find((variation) => variation.variationId === target.variationId)?.sku !== target.sku)) return;
+    discardInFlightRef.current = true;
+    setDiscardWriting(true);
+    onMutationStateChange(true);
+    setActionError(null);
+    try {
+      const response = await fetch(
+        `/api/variation-listings/${encodeURIComponent(target.groupId)}/variations/${encodeURIComponent(target.variationId)}/copies/${encodeURIComponent(target.copyId)}/discard`,
+        {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({expectedDesiredRevision: target.revision})},
+      );
+      const payload = await response.json().catch(() => null) as (VariationListingCopyDiscardResponse & {error?: string; message?: string; retryable?: boolean}) | null;
+      if (!response.ok) {
+        if (payload?.error === "variation_listing_intake_disarm_required") {
+          setDiscardTarget(null);
+          setDiscardUncertain(false);
+          onMutationStateChange(false);
+          setActionError("Disarm capture and finish or discard any pending pair before discarding this copy.");
+          return;
+        }
+        if (payload?.error === "variation_listing_copy_discard_cleanup_pending" || payload?.copyDiscard) {
+          throw new Error(payload?.message || "Discard cleanup is unresolved. Retry the same copy.");
+        }
+        if (response.status >= 400 && response.status < 500 && payload?.retryable !== true) {
+          const refreshResult = await onRefreshAfterDiscard?.({groupId: target.groupId, variationId: target.variationId, copyId: target.copyId, expectedDesiredRevision: target.revision});
+          if (refreshResult === "unchanged" || refreshResult === "stale" || refreshResult === "complete") {
+            setDiscardTarget(null);
+            setDiscardUncertain(false);
+            onMutationStateChange(false);
+            setActionError(refreshResult === "stale"
+              ? "Discard was denied because this bucket changed. Refresh and select the exact copy again."
+              : payload?.message || "Discard was denied; no cleanup is pending.");
+          } else {
+            setDiscardTarget(target);
+            setDiscardUncertain(true);
+            setActionError(payload?.message || "Discard outcome could not be verified. Retry the same copy.");
+          }
+          return;
+        }
+        throw new Error(payload?.message || "Discard outcome could not be verified. Retry the same copy.");
+      }
+      const updated = payload?.aggregate;
+      const witness = payload?.copyDiscard;
+      if (!isDiscardAggregate(updated, target.groupId) || !isCompleteDiscardWitness(witness, target) ||
+          updated.variations.some((variation) => variation.copies.some((copy) => copy.copyId === target.copyId))) {
+        throw new Error("Discard response could not be verified. Retry the same copy.");
+      }
+      const discardExpectation = {groupId: target.groupId, variationId: target.variationId, copyId: target.copyId, expectedDesiredRevision: target.revision};
+      if (onDiscardGroupUpdated) onDiscardGroupUpdated(updated, discardExpectation);
+      else onGroupUpdated(updated);
+      setQuantityStatus(null);
+      quantityAutoRefreshKeyRef.current = null;
+      setDiscardTarget(null);
+      setDiscardUncertain(false);
+      onMutationStateChange(false);
+    } catch (error) {
+      const refreshResult = await onRefreshAfterDiscard?.({groupId: target.groupId, variationId: target.variationId, copyId: target.copyId, expectedDesiredRevision: target.revision});
+      if (refreshResult === "complete" || refreshResult === "stale") {
+        setDiscardTarget(null);
+        setDiscardUncertain(false);
+        onMutationStateChange(false);
+        setActionError(refreshResult === "stale"
+          ? "Discard was denied because this bucket changed. Refresh and select the exact copy again."
+          : null);
+      } else {
+        setDiscardTarget(target);
+        setDiscardUncertain(true);
+        setActionError(error instanceof Error ? error.message : "Discard outcome is unresolved.");
+      }
+    } finally {
+      discardInFlightRef.current = false;
+      setDiscardWriting(false);
+    }
+  };
+
   if (!group) {
     return (
       <section className="rounded-[1.5rem] border border-dashed border-stone-300 bg-white/65 p-6 text-center text-sm text-stone-500">
@@ -739,6 +930,27 @@ export function VariationInventoryPanel({
         <p className="mt-2 text-xs font-semibold text-rose-800">Duplicate capture unavailable: bucket condition is unrecognized.</p>
       ) : null}
 
+      {discardNeedsDisarm && group.draftDiscardCandidateCopyIds?.length ? (
+        <p className="mt-3 text-xs text-amber-900">Disarm capture before discarding a captured copy.</p>
+      ) : null}
+      {activeDiscard || (discardUncertain && discardTarget?.groupId === group.groupId) ? (
+        <div role="alert" className="mt-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+          Discard cleanup is unresolved. Other changes remain locked until the same copy is reconciled.
+          <button type="button" disabled={discardWriting} className="ml-2 rounded-full border border-amber-500 px-3 py-1 font-bold"
+            onClick={() => {
+              const target = activeDiscard ? {groupId: activeDiscard.groupId, variationId: activeDiscard.variationId, copyId: activeDiscard.copyId, sku: group.variations.find((variation) => variation.variationId === activeDiscard.variationId)?.sku ?? "", revision: activeDiscard.expectedDesiredRevision} : discardTarget;
+              if (target) void runDiscard(target, true);
+            }}>{discardWriting ? "Discarding…" : "Retry Discard"}</button>
+        </div>
+      ) : discardTarget?.groupId === group.groupId ? (
+        <div role="dialog" aria-label="Confirm copy discard" className="mt-3 rounded-xl border border-rose-300 bg-rose-50 p-3 text-sm text-rose-900">
+          Permanently discard unpublished copy <span className="font-bold">{discardTarget.copyId}</span> for SKU <span className="font-bold">{discardTarget.sku}</span> and its images? If it is the last copy of an unpublished variation, that variation will also be removed.
+          <div className="mt-2 flex gap-2">
+            <button type="button" disabled={discardWriting || discardBlocked || discardTarget.revision !== group.desiredRevision} onClick={() => void runDiscard(discardTarget, false)} className="rounded-full bg-rose-700 px-3 py-1 font-bold text-white disabled:opacity-50">Confirm Discard</button>
+            <button type="button" disabled={discardWriting} onClick={() => setDiscardTarget(null)} className="rounded-full border border-rose-300 px-3 py-1">Cancel</button>
+          </div>
+        </div>
+      ) : null}
       {actionError ? (
         <p className="mt-4 rounded-xl bg-rose-50 px-3 py-2 text-xs text-rose-800">{actionError}</p>
       ) : null}
@@ -958,6 +1170,8 @@ export function VariationInventoryPanel({
                           updating={representativeWrite === `${variation.variationId}:${copy.copyId}`}
                           writesBlocked={writesBlocked || removalWrite !== null || group.variations.some((item) => item.pendingRemovalAt != null) || quantityWrite !== null}
                           onSetRepresentative={(copyId) => void setRepresentative(variation, copyId)}
+                          onDiscard={group.draftDiscardCandidateCopyIds?.includes(copy.copyId) ? () => setDiscardTarget({groupId: group.groupId, variationId: variation.variationId, copyId: copy.copyId, sku: variation.sku, revision: group.desiredRevision}) : undefined}
+                          discardDisabled={discardBlocked || Boolean(activeDiscard || discardUncertain || discardTarget)}
                         />
                       </div>
                     ))}

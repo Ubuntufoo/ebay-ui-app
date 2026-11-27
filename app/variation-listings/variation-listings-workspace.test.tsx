@@ -6,6 +6,7 @@ import {VariationListingsWorkspace as VariationListingsWorkspaceBase} from "@/ap
 import {VariationInventoryPanel} from "@/app/variation-listings/variation-inventory-panel";
 import type {
   VariationListingCopy,
+  VariationListingCopyDiscard,
   VariationListingGroup,
   VariationListingIntakeSession,
   VariationListingManualPriceAmount,
@@ -119,6 +120,26 @@ function buildVariation(
     copies: [copy("copy-1", true), copy("copy-2", false)],
     createdAt: "2026-09-02T15:00:00.000Z",
     updatedAt: "2026-09-02T15:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function buildDiscardWitness(overrides: Partial<VariationListingCopyDiscard> = {}): VariationListingCopyDiscard {
+  return {
+    reservationId: "reservation-1",
+    groupId: "11111111-1111-4111-8111-111111111111",
+    variationId: "variation-1",
+    copyId: "copy-2",
+    expectedDesiredRevision: 3,
+    reservedDesiredRevision: 3,
+    state: "cleanup_unknown",
+    parentAction: "retain",
+    quantityDelta: 0,
+    replacementRepresentativeCopyId: null,
+    createdAt: "2026-09-02T15:00:00.000Z",
+    startedAt: "2026-09-02T15:00:01.000Z",
+    completedAt: null,
+    updatedAt: "2026-09-02T15:00:02.000Z",
     ...overrides,
   };
 }
@@ -3283,5 +3304,218 @@ describe("VariationListingsWorkspace", () => {
 
     expect(screen.getByText("Armed target")).not.toBeNull();
     expect(screen.queryByText("stale read failed")).toBeNull();
+  });
+
+  it("requires exact SKU/copy confirmation and supports cancel", () => {
+    const variation = buildVariation();
+    render(
+      <VariationListingsWorkspace
+        initialGroups={[buildGroup({variations: [variation], draftDiscardCandidateCopyIds: ["copy-2"]})]}
+        initialCaptureWorkspace="variation"
+        refreshIntervalMs={0}
+      />,
+    );
+
+    expect(screen.getAllByRole("button", {name: "Discard"})).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", {name: "Discard"}));
+    expect(screen.getByText("copy-2")).not.toBeNull();
+    expect(screen.getAllByText("BSKBL-McGrady-000243").length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", {name: "Cancel"}));
+    expect(screen.queryByRole("dialog", {name: "Confirm copy discard"})).toBeNull();
+  });
+
+  it("keeps discard disabled while capture targets the same group", () => {
+    const variation = buildVariation();
+    render(
+      <VariationListingsWorkspace
+        initialGroups={[buildGroup({variations: [variation], draftDiscardCandidateCopyIds: ["copy-2"]})]}
+        initialCaptureWorkspace="variation"
+        initialIntakeSession={buildSession({mode: "new_variation", targetGroupId: "11111111-1111-4111-8111-111111111111"})}
+        refreshIntervalMs={0}
+      />,
+    );
+
+    expect(screen.getByRole("button", {name: "Discard"})).toHaveProperty("disabled", true);
+    expect(screen.getByText("Disarm capture before discarding a captured copy.")).not.toBeNull();
+  });
+
+  it("keeps an unresolved response locked and retries the same revision", async () => {
+    const variation = buildVariation();
+    const group = buildGroup({variations: [variation], draftDiscardCandidateCopyIds: ["copy-2"]});
+    fetchMock
+      .mockRejectedValueOnce(new Error("network lost"))
+      .mockResolvedValueOnce(new Response(JSON.stringify({groups: [group]}), {status: 200}));
+    render(<VariationListingsWorkspace initialGroups={[group]} initialCaptureWorkspace="variation" refreshIntervalMs={0} />);
+
+    fireEvent.click(screen.getByRole("button", {name: "Discard"}));
+    fireEvent.click(screen.getByRole("button", {name: "Confirm Discard"}));
+    await act(async () => await Promise.resolve());
+    expect(screen.getByRole("button", {name: "Retry Discard"})).toHaveProperty("disabled", false);
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({expectedDesiredRevision: 3}));
+  });
+
+  it("does not commit or unlock after a malformed lost-response refresh", async () => {
+    const variation = buildVariation();
+    const group = buildGroup({variations: [variation], draftDiscardCandidateCopyIds: ["copy-2"]});
+    const malformedGroup = {...group, variations: [{variationId: variation.variationId, sku: variation.sku}]};
+    fetchMock
+      .mockRejectedValueOnce(new Error("network lost"))
+      .mockResolvedValueOnce(new Response(JSON.stringify({groups: [malformedGroup]}), {status: 200}));
+    render(<VariationListingsWorkspace initialGroups={[group]} initialCaptureWorkspace="variation" refreshIntervalMs={0} />);
+
+    fireEvent.click(screen.getByRole("button", {name: "Discard"}));
+    fireEvent.click(screen.getByRole("button", {name: "Confirm Discard"}));
+    await act(async () => await Promise.resolve());
+    expect(screen.getByRole("button", {name: "Retry Discard"})).toHaveProperty("disabled", false);
+    expect(screen.getAllByRole("button", {name: "Discard"})).toHaveLength(1);
+  });
+
+  it("applies same-revision completion and clears the matching active witness", async () => {
+    const variation = buildVariation();
+    const witness = buildDiscardWitness();
+    const group = buildGroup({variations: [variation], activeCopyDiscard: witness, draftDiscardCandidateCopyIds: ["copy-2"]});
+    const completedVariation = buildVariation({copyCount: 1, copies: [variation.copies[0]!]});
+    const completedGroup = buildGroup({variations: [completedVariation], draftDiscardCandidateCopyIds: [], desiredRevision: group.desiredRevision, updatedAt: "2026-09-02T15:06:00.000Z"});
+    fetchMock
+      .mockRejectedValueOnce(new Error("network lost"))
+      .mockResolvedValueOnce(new Response(JSON.stringify({groups: [completedGroup]}), {status: 200}));
+    render(<VariationListingsWorkspace initialGroups={[group]} initialCaptureWorkspace="variation" refreshIntervalMs={0} />);
+    fireEvent.click(screen.getByRole("button", {name: "Retry Discard"}));
+    await act(async () => await Promise.resolve());
+    expect(screen.queryByRole("button", {name: "Retry Discard"})).toBeNull();
+  });
+
+  it("keeps a malformed successful discard response unresolved", async () => {
+    const variation = buildVariation();
+    const group = buildGroup({variations: [variation], draftDiscardCandidateCopyIds: ["copy-2"]});
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      copyDiscard: {
+        reservationId: "reservation-1", groupId: group.groupId, variationId: variation.variationId, copyId: "copy-2",
+        expectedDesiredRevision: 3, reservedDesiredRevision: 3, state: "complete", parentAction: "retain", quantityDelta: 0,
+        replacementRepresentativeCopyId: null, createdAt: "2026-09-02T15:00:00.000Z", startedAt: "2026-09-02T15:00:01.000Z", completedAt: "2026-09-02T15:00:02.000Z", updatedAt: "2026-09-02T15:00:02.000Z",
+      },
+      aggregate: {...group, variations: [{variationId: variation.variationId, sku: variation.sku, copies: [{copyId: "copy-2", availabilityState: {}}]}]},
+    }), {status: 200}));
+    render(<VariationListingsWorkspace initialGroups={[group]} initialCaptureWorkspace="variation" refreshIntervalMs={0} />);
+    fireEvent.click(screen.getByRole("button", {name: "Discard"}));
+    fireEvent.click(screen.getByRole("button", {name: "Confirm Discard"}));
+    await act(async () => await Promise.resolve());
+    expect(screen.getByRole("button", {name: "Retry Discard"})).toHaveProperty("disabled", false);
+  });
+
+  it("reloads an active witness and retries exact copy and revision", async () => {
+    const variation = buildVariation();
+    const witness = buildDiscardWitness();
+    const group = buildGroup({variations: [variation], activeCopyDiscard: witness, draftDiscardCandidateCopyIds: ["copy-2"]});
+    fetchMock
+      .mockRejectedValueOnce(new Error("retry response lost"))
+      .mockResolvedValueOnce(new Response(JSON.stringify({groups: [group]}), {status: 200}));
+    render(<VariationListingsWorkspace initialGroups={[group]} initialCaptureWorkspace="variation" refreshIntervalMs={0} />);
+    fireEvent.click(screen.getByRole("button", {name: "Retry Discard"}));
+    await act(async () => await Promise.resolve());
+    expect(fetchMock.mock.calls[0]?.[0]).toContain("/copies/copy-2/discard");
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({expectedDesiredRevision: 3}));
+    expect(screen.getByRole("button", {name: "Retry Discard"})).toHaveProperty("disabled", false);
+  });
+
+  it("keeps cleanup-pending 409 locked and retries the same witness", async () => {
+    const variation = buildVariation();
+    const witness = buildDiscardWitness();
+    const group = buildGroup({variations: [variation], draftDiscardCandidateCopyIds: ["copy-2"]});
+    const activeGroup = buildGroup({variations: [variation], activeCopyDiscard: witness, draftDiscardCandidateCopyIds: ["copy-2"]});
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({error: "variation_listing_copy_discard_cleanup_pending", retryable: true, copyDiscard: witness, message: "cleanup pending"}), {status: 409}))
+      .mockResolvedValueOnce(new Response(JSON.stringify({groups: [activeGroup]}), {status: 200}));
+    render(<VariationListingsWorkspace initialGroups={[group]} initialCaptureWorkspace="variation" refreshIntervalMs={0} />);
+    fireEvent.click(screen.getByRole("button", {name: "Discard"}));
+    fireEvent.click(screen.getByRole("button", {name: "Confirm Discard"}));
+    await act(async () => await Promise.resolve());
+    expect(screen.getByRole("button", {name: "Retry Discard"})).toHaveProperty("disabled", false);
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({expectedDesiredRevision: 3}));
+  });
+
+  it("keeps a definitive 4xx locked when refresh is unavailable", async () => {
+    const variation = buildVariation();
+    const group = buildGroup({variations: [variation], draftDiscardCandidateCopyIds: ["copy-2"]});
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({error: "variation_listing_copy_not_found", message: "copy missing"}), {status: 404}));
+    render(<VariationListingsWorkspace initialGroups={[group]} initialCaptureWorkspace="variation" refreshIntervalMs={0} />);
+    fireEvent.click(screen.getByRole("button", {name: "Discard"}));
+    fireEvent.click(screen.getByRole("button", {name: "Confirm Discard"}));
+    await act(async () => await Promise.resolve());
+    expect(screen.getByRole("button", {name: "Retry Discard"})).toHaveProperty("disabled", false);
+    expect(screen.getByText("copy missing")).not.toBeNull();
+  });
+
+  it("releases a definitive 4xx after an authoritative unchanged refresh", async () => {
+    const variation = buildVariation();
+    const group = buildGroup({variations: [variation], draftDiscardCandidateCopyIds: ["copy-2"]});
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({error: "variation_listing_copy_not_found", message: "copy missing"}), {status: 404}))
+      .mockResolvedValueOnce(new Response(JSON.stringify({groups: [group]}), {status: 200}));
+    render(<VariationListingsWorkspace initialGroups={[group]} initialCaptureWorkspace="variation" refreshIntervalMs={0} />);
+    fireEvent.click(screen.getByRole("button", {name: "Discard"}));
+    fireEvent.click(screen.getByRole("button", {name: "Confirm Discard"}));
+    await act(async () => await Promise.resolve());
+    expect(screen.queryByRole("button", {name: "Retry Discard"})).toBeNull();
+    expect(screen.getByText("copy missing")).not.toBeNull();
+  });
+
+  it("preserves a newer unrelated bucket across a stale same-revision discard refresh", async () => {
+    const variation = buildVariation();
+    const siblingGroupId = "22222222-2222-4222-8222-222222222222";
+    const siblingVariation = buildVariation({
+      variationId: "variation-2",
+      sku: "BSKBL-McGrady-000244",
+      selectorValue: "2004 Topps",
+    });
+    const targetGroup = buildGroup({variations: [variation], draftDiscardCandidateCopyIds: ["copy-2"]});
+    const newerSibling = buildGroup({
+      groupId: siblingGroupId,
+      groupKey: "VL-G-22222222222242228222222222222222",
+      title: "LOCAL NEW",
+      variations: [siblingVariation],
+      updatedAt: "2026-09-02T15:10:00.000Z",
+    });
+    const staleSibling = buildGroup({
+      ...newerSibling,
+      title: "STALE",
+      updatedAt: "2026-09-02T15:02:00.000Z",
+      activeCopyDiscard: buildDiscardWitness({
+        groupId: siblingGroupId,
+        variationId: siblingVariation.variationId,
+      }),
+    });
+    fetchMock
+      .mockRejectedValueOnce(new Error("discard response lost"))
+      .mockResolvedValueOnce(new Response(JSON.stringify({groups: [targetGroup, staleSibling]}), {status: 200}));
+    render(
+      <VariationListingsWorkspace
+        initialGroups={[targetGroup, newerSibling]}
+        initialCaptureWorkspace="variation"
+        refreshIntervalMs={0}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", {name: "Discard"}));
+    fireEvent.click(screen.getByRole("button", {name: "Confirm Discard"}));
+    await act(async () => await Promise.resolve());
+    expect(screen.getByText("LOCAL NEW")).not.toBeNull();
+    expect(screen.queryByText("STALE")).toBeNull();
+  });
+
+  it("keeps a retryable 409 locked when authoritative refresh fails", async () => {
+    const variation = buildVariation();
+    const group = buildGroup({variations: [variation], draftDiscardCandidateCopyIds: ["copy-2"]});
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({error: "discard_conflict", retryable: true}), {status: 409}))
+      .mockRejectedValueOnce(new Error("authoritative refresh unavailable"));
+    render(<VariationListingsWorkspace initialGroups={[group]} initialCaptureWorkspace="variation" refreshIntervalMs={0} />);
+
+    fireEvent.click(screen.getByRole("button", {name: "Discard"}));
+    fireEvent.click(screen.getByRole("button", {name: "Confirm Discard"}));
+    await act(async () => await Promise.resolve());
+    expect(screen.getByRole("button", {name: "Retry Discard"})).toHaveProperty("disabled", false);
+    expect(fetchMock.mock.calls[0]?.[0]).toContain("/copies/copy-2/discard");
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({expectedDesiredRevision: 3}));
   });
 });
