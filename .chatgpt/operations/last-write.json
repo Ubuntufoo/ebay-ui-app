@@ -1,23 +1,23 @@
 {
   "schema_version": 1,
-  "operation_id": "write-2026-11-17T03-30-01-353Z-cda6c9a8",
+  "operation_id": "write-2026-11-26T00-18-55-266Z-c7745d60",
   "tool": "repo_write_changes",
-  "repo_id": "ebay-ui-app-you-pick",
-  "timestamp": "2026-11-17T03:30:01.353Z",
-  "head_sha_before": "7da49f110b9bbd3c74897a34ba07ebc3cbc587ca",
-  "head_sha_after": "7da49f110b9bbd3c74897a34ba07ebc3cbc587ca",
+  "repo_id": "ebay-ui-app",
+  "timestamp": "2026-11-26T00:18:55.266Z",
+  "head_sha_before": "70090362f5658ed11f13727ef43156b08a334bc3",
+  "head_sha_after": "70090362f5658ed11f13727ef43156b08a334bc3",
   "touched_paths": [
-    "app/variation-listings/variation-publication-panel.tsx",
-    "app/variation-listings/variation-publication-panel.test.tsx"
+    "app/variation-listings/variation-listings-workspace.tsx",
+    "app/variation-listings/variation-inventory-panel.tsx"
   ],
   "changed_paths": [
-    "app/variation-listings/variation-publication-panel.tsx",
-    "app/variation-listings/variation-publication-panel.test.tsx"
+    "app/variation-listings/variation-listings-workspace.tsx",
+    "app/variation-listings/variation-inventory-panel.tsx"
   ],
   "created_paths": [],
   "modified_paths": [
-    "app/variation-listings/variation-publication-panel.tsx",
-    "app/variation-listings/variation-publication-panel.test.tsx"
+    "app/variation-listings/variation-listings-workspace.tsx",
+    "app/variation-listings/variation-inventory-panel.tsx"
   ],
   "counts": {
     "requested": 2,
